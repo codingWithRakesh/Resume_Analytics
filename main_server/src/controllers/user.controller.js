@@ -11,6 +11,19 @@ import { uploadToImageKit } from "../utils/imageKit.js";
 import { options } from "../constants.js";
 import bcrypt from "bcrypt";
 import { recordStreakVisit } from "../models/strikeCount.model.js";
+import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+const awsAcesskey = process.env.AWS_ACCESS_KEY
+const awsSecreteKey = process.env.AWS_SECRET_KEY
+const awsBucketsName = process.env.AWS_BUCKETS_NAME
+const awsRegionName = process.env.AWS_REGION
+const s3 = new S3Client({
+    credentials: {
+        accessKeyId: awsAcesskey,
+        secretAccessKey: awsSecreteKey,
+    },
+    region: awsRegionName
+})
 
 const normalizeEmail = (email) => typeof email === "string" ? email.trim().toLowerCase() : "";
 const freshOtp = () => ({ $gt: new Date(Date.now() - 10 * 60 * 1000) });
@@ -43,6 +56,7 @@ const sendOtp = asyncHandler(async (req, res) => {
     if (await User.exists({ email }).collation(emailCollation)) throw new ApiError(409, "You already have an account.");
 
     const otp = randomInt(100000, 1000000);
+    console.log(otp)
     const referenceCode = randomBytes(16).toString("hex");
     await OTP.create({ email, OTPNO: otp, referenceCode, registrationToken: randomBytes(32).toString("hex") });
     await sendemail(email, otp);
@@ -85,10 +99,42 @@ export const updateProfile = asyncHandler(async (req, res) => {
         throw new ApiError(400, "Enter a valid date of birth.");
     }
     const changes = { fullName, mobile: mobile || null, dob: dob || null, gender: gender || null, userBio: bio || null };
-    if (req.file) changes.imageUrl = await uploadPhoto(req.file);
+    const generateRandomImageName = (bytes = 32) => {
+        const array = new Uint8Array(bytes);
+        crypto.getRandomValues(array);
+        return Array.from(array, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    };
+    const imageName = generateRandomImageName();
+    console.log(req.user.imageUrl)
+    if (req.file) {
+        const paramsForDelete = {
+            Bucket: awsBucketsName,
+            Key: `profilePhoto/${req.user.imageUrl}`,
+        }
+       const deleteCommand = new DeleteObjectCommand(paramsForDelete)
+       await s3.send(deleteCommand);
+
+        const params = {
+            Bucket: awsBucketsName,
+            Key: `profilePhoto/${imageName}`,
+            Body: req.file.buffer,
+            ContentType: req.file.mimetype
+        }
+        const command = new PutObjectCommand(params);
+        await s3.send(command);
+        changes.imageUrl = imageName;
+
+    }
     else if (removePhoto === "true") changes.imageUrl = defaultPhoto;
     const profile = await User.findByIdAndUpdate(req.user._id, { $set: changes }, { new: true, runValidators: true })
         .select("-password").lean();
+    const getObjectParams = {
+        Bucket: awsBucketsName,
+        Key: `profilePhoto/${profile.imageUrl}`,
+    }
+    const command = new GetObjectCommand(getObjectParams);
+    const url = await getSignedUrl(s3, command, { expiresIn: 3600 });
+    profile.imageUrl = url;
     if (!profile) throw new ApiError(404, "User not found.");
     return res.json(new ApiResponse(200, profile, "Profile updated."));
 });
@@ -108,10 +154,28 @@ const register = asyncHandler(async (req, res) => {
     }
 
     if (await User.exists({ email }).collation(emailCollation)) throw new ApiError(409, "You already have an account.");
-    const imageUrl = req.file ? await uploadPhoto(req.file) : defaultPhoto;
+    const generateRandomImageName = (bytes = 32) => {
+        const array = new Uint8Array(bytes);
+        crypto.getRandomValues(array);
+        return Array.from(array, (byte) => byte.toString(16).padStart(2, '0')).join('');
+    };
+    const imageName = generateRandomImageName();
+    if (req.file) {
+
+        const params = {
+            Bucket: awsBucketsName,
+            Key: `profilePhoto/${imageName}`,
+            Body: req.file.buffer,
+            ContentType: req.file.mimetype
+        }
+        const command = new PutObjectCommand(params);
+        await s3.send(command);
+
+    }
+    // const imageUrl = req.file ? await uploadPhoto(req.file) : defaultPhoto;
     let user;
     try {
-        user = await User.create({ fullName, email, password: await bcrypt.hash(password, 12), imageUrl, userBio: bio, dob, gender, needsResumeUpload: true });
+        user = await User.create({ fullName, email, password: await bcrypt.hash(password, 12), imageUrl: imageName, userBio: bio, dob, gender, needsResumeUpload: true });
     } catch (error) {
         if (error.code === 11000) throw new ApiError(409, "You already have an account.");
         throw error;
@@ -159,10 +223,18 @@ const forgetPassword = asyncHandler(async (req, res) => {
 
 const getUserData = asyncHandler(async (req, res) => {
     const userData = req.user;
+    console.log(userData)
+    const getObjectParams = {
+        Bucket: awsBucketsName,
+        Key: `profilePhoto/${userData.imageUrl}`,
+    }
+    const command = new GetObjectCommand(getObjectParams);
+    const url = await getSignedUrl(s3, command, { expiresIn: 3600 });
+    userData.imageUrl = url;
 
     const { count, validUntil } = await recordStreakVisit(userData._id);
     return res.json(new ApiResponse(200, { userData, strikeday: count, streakValidUntil: validUntil }, "User profile retrieved."));
 })
 
 
-export { sendOtp, verifyOtp, register, login, findUserDataForForgetPassword, forgetPassword ,getUserData }
+export { sendOtp, verifyOtp, register, login, findUserDataForForgetPassword, forgetPassword, getUserData }
