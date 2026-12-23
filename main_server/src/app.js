@@ -35,7 +35,7 @@ app.use(errorHandler)
 app.get("/", (req, res) => {
     res.json({
         success: true,
-        message: "Welcome to RoleMitra API"
+        message: "Welcome to RoleMitra API....in Aws EC2"
     })
 })
 app.get("/health", (req, res) => {
