@@ -20,6 +20,7 @@ function subscribeToAnalysisSize(onChange) {
   return () => query.removeEventListener('change', onChange)
 }
 
+
 function isCompactAnalysis() {
   return window.matchMedia(compactAnalysisMedia).matches
 }
