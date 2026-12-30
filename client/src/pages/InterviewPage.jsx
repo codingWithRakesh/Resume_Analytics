@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState ,useSyncExternalStore } from 'react'
-import { useOutletContext } from 'react-router-dom'
-import { Link, Navigate, useParams } from 'react-router-dom'
+import { useOutletContext, useParams } from 'react-router-dom'
 import EndConfirmDialog from '../components/EndConfirmDialog.jsx'
 import GuideModal from '../components/GuideModal.jsx'
 import InterviewDecorations from '../components/InterviewDecorations.jsx'
@@ -177,6 +176,7 @@ function savedDuration({ startedAt, completedAt }) {
   return Number.isFinite(elapsed) && elapsed >= 0 ? formatDuration(Math.floor(elapsed / 1000)) : 'Unavailable'
 }
 
+
 export default function InterviewPage() {
   const { historyId } = useParams()
   const userId = useUserStore(state => state.userAllData?._id)
@@ -186,6 +186,20 @@ export default function InterviewPage() {
     <SavedHistoryResult key={`${userId}-${historyId}`} historyId={historyId} load={getSavedInterview} label="interview results">
       {results => <InterviewScore results={results} duration={savedDuration(results.interview)} />}
     </SavedHistoryResult>
+  )
+}
+
+function InterviewWaitNotice() {
+  const [visible, setVisible] = useState(false)
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 20000)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  return visible && (
+    <p role="status" className="mx-auto bg-[#ffe58c] px-3 py-1 text-sm font-semibold">
+      Still waiting for the interview server. Keep this tab open and active.
+    </p>
   )
 }
 
@@ -210,7 +224,6 @@ function LiveInterview() {
   const [sessionError, setSessionError] = useState('')
   const [elapsedSeconds, setElapsedSeconds] = useState(0)
   const [showEndConfirm, setShowEndConfirm] = useState(false)
-  const [autoSubmitted, setAutoSubmitted] = useState(false)
   const [guidelinesAccepted, setGuidelinesAccepted] = useState(false)
   const closeRef = useRef(null)
   const restoreFocus = useRef(null)
@@ -324,7 +337,8 @@ function LiveInterview() {
     await beginCameraPreview()
   }
 
-  const startInterview = async () => {
+  const startInterview = async (event) => {
+    const clickedAt = event.timeStamp
     if (startInProgressRef.current || stage !== 'ready') return
     if (previewRequestRef.current) return
     if (!setupComplete) {
@@ -367,7 +381,7 @@ function LiveInterview() {
       previewStreamRef.current = sessionStream
       setPreviewStream(sessionStream)
       setElapsedSeconds(0)
-      interview.startInterview()
+      interview.startInterview(clickedAt)
     } catch (error) {
       microphoneStream?.getAudioTracks().forEach((track) => track.stop())
       if (newlyAcquiredVideo && !previewStreamRef.current?.getVideoTracks().includes(newlyAcquiredVideo.getVideoTracks()[0])) {
@@ -400,7 +414,7 @@ function LiveInterview() {
     if (stage !== 'live') return undefined
 
     const handleVisibilityChange = () => {
-      if (document.hidden && finishInterview()) setAutoSubmitted(true)
+      if (document.hidden) finishInterview()
     }
 
     document.addEventListener('visibilitychange', handleVisibilityChange)
@@ -603,7 +617,6 @@ function LiveInterview() {
 
   const cameraActive = Boolean(previewStream?.getVideoTracks().some((track) => track.readyState === 'live'))
   const duration = formatDuration(elapsedSeconds)
-  const submissionNotice = autoSubmitted ? 'Auto-submitted after leaving the interview page.' : ''
   const isSetup = stage === 'setup'
   const isReadyOrLive = stage === 'ready' || stage === 'live'
   const isEnded = stage === 'ended'
@@ -680,6 +693,7 @@ function LiveInterview() {
                     <ReadyPanel stage={stage} previewLoading={previewLoading} connected={interview.connected} starting={interview.pending === 'start'} sessionError={interview.error || sessionError} onStart={startInterview} />
                   )}
                 </div>
+                {interview.pending && <InterviewWaitNotice key={interview.pending} />}
               </>
             )}
           </div>
