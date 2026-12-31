@@ -3,6 +3,12 @@ import { io } from 'socket.io-client'
 import { auth } from '../lib/firebase.js'
 import useUserStore from '../stores/userStore.js'
 
+function logTiming(step, since) {
+  if (import.meta.env.DEV) {
+    console.info(`[Interview] ${step}: ${Math.round(performance.now() - since)} ms`)
+  }
+}
+
 // Start the microphone transcript after the interviewer has finished speaking.
 function presentQuestion(prompt, setAnswer, setError) {
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition
@@ -72,7 +78,8 @@ export function useInterviewSocket(setStage, endInterview) {
   const finishing = useRef(false)
   const [connected, setConnected] = useState(false)
   const [pending, setPending] = useState('')
-  const [question, setQuestion] = useState(null)
+  const [presentation, setPresentation] = useState(null)
+  const sentAt = useRef(0)
   const [answer, setAnswer] = useState('')
   const [error, setError] = useState('')
   const [results, setResults] = useState(null)
@@ -82,6 +89,14 @@ export function useInterviewSocket(setStage, endInterview) {
     stopVoice.current = null
   }, [])
 
+  // Commit the question to the page before invoking browser speech services.
+  useEffect(() => {
+    if (!presentation || finishing.current || !interviewId.current) return
+    logTiming('question received to React update', presentation.receivedAt)
+    stopVoice.current = presentQuestion(presentation.prompt, setAnswer, setError)
+    return stopSpeakingAndListening
+  }, [presentation, stopSpeakingAndListening])
+
   const finishInterview = useCallback(() => {
     if (finishing.current || !socketRef.current?.connected || !interviewId.current) return false
     finishing.current = true
@@ -89,6 +104,7 @@ export function useInterviewSocket(setStage, endInterview) {
     setPending('finish')
     setError('')
     endInterview()
+    sentAt.current = performance.now()
     socketRef.current.emit('finish-interview', { interviewId: interviewId.current })
     return true
   }, [endInterview, stopSpeakingAndListening])
@@ -114,26 +130,34 @@ export function useInterviewSocket(setStage, endInterview) {
     socket.on('connect', () => { setConnected(true); setError('') })
     socket.on('connect_error', (err) => setError(err.message))
     socket.on('interview-started', (data) => {
+      logTiming('start-interview to interview-started', sentAt.current)
       starting.current = false
       interviewId.current = data.interviewId
       setStage('live')
     })
     socket.on('answer-result', (data) => {
+      logTiming('submit-answer to answer-result', sentAt.current)
       feedback = data.explanation || data.feedback || data.message || ''
     })
     socket.on('question', (data) => {
       if (finishing.current) return
+      const receivedAt = performance.now()
+      logTiming('request to question received', sentAt.current)
       stopSpeakingAndListening()
       submitting.current = false
       setPending('')
       setError('')
-      setQuestion(data)
+      setPresentation({
+        question: data,
+        prompt: [feedback, data.question].filter(Boolean).join(' '),
+        receivedAt,
+      })
       setAnswer('')
-      stopVoice.current = presentQuestion([feedback, data.question].filter(Boolean).join(' '), setAnswer, setError)
       feedback = ''
     })
     socket.on('all-questions-done', finishInterview)
     socket.on('interview-result', (data) => {
+      logTiming('finish-interview to interview-result', sentAt.current)
       interviewId.current = null
       useUserStore.setState({ activityHistory: null, dashboardMetrics: null })
       finishing.current = false
@@ -174,11 +198,14 @@ export function useInterviewSocket(setStage, endInterview) {
     }
   }, [setStage, endInterview, finishInterview, stopSpeakingAndListening])
 
-  function startInterview() {
+  function startInterview(clickedAt) {
     if (!socketRef.current?.connected) throw new Error('Connect to the interview server before starting.')
+    if (starting.current || interviewId.current) return
     starting.current = true
     setError('')
     setPending('start')
+    logTiming('Start click to devices ready', clickedAt)
+    sentAt.current = performance.now()
     socketRef.current.emit('start-interview')
   }
 
@@ -188,8 +215,9 @@ export function useInterviewSocket(setStage, endInterview) {
     stopSpeakingAndListening()
     setPending('submit')
     setError('')
+    sentAt.current = performance.now()
     socketRef.current.emit('submit-answer', { interviewId: interviewId.current, message: answer.trim() })
   }
 
-  return { connected, pending, question, hasAnswer: Boolean(answer.trim()), error, results, startInterview, submitAnswer, finishInterview }
+  return { connected, pending, question: presentation?.question, hasAnswer: Boolean(answer.trim()), error, results, startInterview, submitAnswer, finishInterview }
 }
